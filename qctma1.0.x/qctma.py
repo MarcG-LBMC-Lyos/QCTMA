@@ -127,6 +127,7 @@ class qctma(object):
             self.connection_array = elems[:, 1:]
             self.nodes = nodes
             self.x, self.y, self.z = x, y, z
+            self._connection_indices(self.connection_array, self.nodes, self.x, self.y, self.z)
 
     def load_dicom(self):
         """
@@ -287,10 +288,14 @@ class qctma(object):
         Associate the Young's modulus to each element by integrating the E matrix over each element.
         Parallelized process! Needs to be launched within a __main__ process.
         """
+        nodes = self.nodes
+        if len(nodes) == 0:
+            nodes = np.arange(1, len(self.x) + 1)
+        connection_indices = self._connection_indices(self.connection_array, nodes, self.x, self.y, self.z)
         if self.nb_process > 1:
             save_list = Manager().list([[]] * self.nb_process)
-            p = [Process(target=self.material_integration,
-                         args=(self.connection_array, self.x, self.y, self.z,self.interpolator, save_list,
+            p = [Process(target=self._material_integration_indexed,
+                         args=(connection_indices, self.x, self.y, self.z, self.interpolator, save_list,
                                self.nb_process, id))
                  for id in range(self.nb_process)]
             for i in range(self.nb_process):
@@ -299,19 +304,71 @@ class qctma(object):
                 p[i].join()
         else:
             save_list = [[]]
-            self.material_integration(self.connection_array, self.x, self.y, self.z,self.interpolator, save_list,
-                                      self.nb_process, 0)
+            self._material_integration_indexed(connection_indices, self.x, self.y, self.z, self.interpolator,
+                                               save_list, self.nb_process, 0)
 
         self.e_elems = np.concatenate(save_list)  # Integrals of interp over each elem (i.e. Young's modulus of each elem)
 
     @staticmethod
-    def material_integration(connection_array, x, y, z, interp, save_list, nb_process, id):
+    def _connection_indices(connection_array, nodes, x, y, z):
+        """
+        Returns the indices of the nodes in the connection_array based on the nodes array.
+        :param connection_array: Connection table [[node1, ..., nodeN], ...] for each elem. The assumption is made that the four first nodes are the vertices of the tetrahedron; or the first 8 nodes are the vertices of the cube.
+        :param nodes: Node IDs in coordinate-array order. Defaults to consecutive IDs starting at 1.
+        :param x: X coordinate of each node.
+        :param y: Y coordinate of each node.
+        :param z: Z coordinate of each node.
+        :return: Indices of the nodes in the connection_array based on the nodes array.
+        """
+        nodes = np.asarray(nodes)
+        connections = np.asarray(connection_array)
+        if nodes.ndim != 1 or any(len(coords) != len(nodes) for coords in (x, y, z)):
+            raise ValueError("Node IDs and coordinate arrays must have the same length.")
+        if connections.ndim != 2:
+            raise ValueError("Element connectivity must be a two-dimensional array.")
+        order = np.argsort(nodes)
+        sorted_nodes = nodes[order]
+        if np.any(sorted_nodes[1:] == sorted_nodes[:-1]):
+            raise ValueError("Node IDs must be unique.")
+        positions = np.searchsorted(sorted_nodes, connections)
+        valid = positions < len(sorted_nodes)
+        if np.any(valid):
+            valid[valid] = sorted_nodes[positions[valid]] == connections[valid]
+        if not np.all(valid):
+            raise ValueError("Element connectivity references unknown node IDs: %s" %
+                             np.unique(connections[~valid]).tolist())
+        return order[positions]
+
+    @staticmethod
+    def material_integration(connection_array, x, y, z, interp, save_list, nb_process, id, nodes=None):
         """
         Computes the integration of the Young's modulus over each element based on the mapping of the Young's
         modulus over each point (x, y, z) by the function interp.
         This function is made to be used in parallel processing.
         :param connection_array: Connection table [[node1, ..., nodeN], ...] for each elem. The assumption is made that
         the four first nodes are the vertices of the tetrahedron; or the first 8 nodes are the vertices of the cube.
+        :param x: X coordinate of each node.
+        :param y: Y coordinate of each node.
+        :param z: Z coordinate of each node.
+        :param interp: Function that maps the Young's modulus to every point of the 3D space.
+        :param save_list: Persistent list where the integration of each element will be stored.
+        :param id: ID of the process.
+        :param nodes: Node IDs in coordinate-array order. Defaults to consecutive IDs starting at 1.
+        """
+        if nodes is None:
+            nodes = np.arange(1, len(x) + 1)
+        indices = qctma._connection_indices(connection_array, nodes, x, y, z)
+        qctma._material_integration_indexed(indices, x, y, z, interp, save_list, nb_process, id)
+
+    @staticmethod
+    def _material_integration_indexed(connection_array, x, y, z, interp, save_list, nb_process, id):
+        """
+        Computes the integration of the Young's modulus over each element based on the mapping of the Young's
+        modulus over each point (x, y, z) by the function interp.
+        This function is made to be used in parallel processing.
+        :param connection_array: Connection table of node indices (not ids) [[node1, ..., nodeN], ...] for each elem.
+        The assumption is made that the four first nodes are the vertices of the tetrahedron; or the first 8 nodes are
+        the vertices of the cube. The nodes are given as indices in the x, y, z arrays.
         :param x: X coordinate of each node.
         :param y: Y coordinate of each node.
         :param z: Z coordinate of each node.
@@ -367,7 +424,6 @@ class qctma(object):
 
         for elem_arg in range(start_elem_arg, finish_elem_arg):
             nodes_tetrahedron = connection_array[elem_arg]  # list of nodes of each tetrahedron
-            nodes_tetrahedron -= 1  # Minus 1 to be able to use the number of the node as index.
 
             # Appending each vertex coordinate for each tetrahedron.
             v1.append(np.array((x[nodes_tetrahedron[0]], y[nodes_tetrahedron[0]], z[nodes_tetrahedron[0]])))
@@ -538,5 +594,4 @@ class qctma(object):
             doc.build(content)
             os.remove(temp_img_path1)
             os.remove(temp_img_path2)
-
 
