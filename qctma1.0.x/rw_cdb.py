@@ -155,7 +155,7 @@ def write_cdb_mat(source_mesh_path, save_mesh_path, matid, e_pool, density_pool,
     """
     Write a new CDB mesh file based on a source CDB file, with materials defined assigned to each element.
     :param save_mesh_path: Path to the CDB mesh file that will be saved.
-    :param matid: Material number assigned to each element
+    :param matid: Material numbers in the same order as elements in the source file.
     :param e_pool: Pool of Young's modulus
     :param density_pool: Pool of density
     :param plastic_pool: Pool of tuple (yield strength, plastic modulus)
@@ -166,20 +166,23 @@ def write_cdb_mat(source_mesh_path, save_mesh_path, matid, e_pool, density_pool,
             # Open the mesh_file_path file to extract the table of connection and the table of coordinates.
             extract_elems = False
             extract_mat = False
-            FIRST_ELEM_ID = -1
+            elem_index = 0
+            found_eblock = False
             line = f.readline()
             while line:
                 if extract_elems:
-                    if FIRST_ELEM_ID == -1:
-                        FIRST_ELEM_ID = int(line[ELEM_START * ELEM_LEN:(ELEM_START + 1) * ELEM_LEN])
                     if line.find("-1") != -1:
+                        if elem_index != len(matid):
+                            raise ValueError("Number of material IDs does not match the number of elements.")
                         extract_elems = False
                         extract_mat = True
                         f_out.write(line)
                         continue
 
-                    elem = int(line[ELEM_START * ELEM_LEN:(ELEM_START + 1) * ELEM_LEN])
-                    mat_nb = int(matid[elem - FIRST_ELEM_ID])
+                    if elem_index >= len(matid):
+                        raise ValueError("Number of material IDs does not match the number of elements.")
+                    mat_nb = int(matid[elem_index])
+                    elem_index += 1
                     line = "{:{width}}".format(mat_nb, width=ELEM_LEN) + line[ELEM_LEN:]
 
                     f_out.write(line)
@@ -207,6 +210,7 @@ def write_cdb_mat(source_mesh_path, save_mesh_path, matid, e_pool, density_pool,
 
                 # DETECTING TABLE OF CONNECTION (ELEMENTS)
                 if line.find("EBLOCK") != -1:
+                    found_eblock = True
                     f_out.write(line)
                     line = f.readline()
                     ELEM_LEN = int(line.split(',')[0].replace(')', '').split('i')[1])
@@ -224,3 +228,7 @@ def write_cdb_mat(source_mesh_path, save_mesh_path, matid, e_pool, density_pool,
 
                 f_out.write(line)
                 line = f.readline()
+            if not found_eblock:
+                raise ValueError("No EBLOCK found in the source CDB file.")
+            if extract_elems:
+                raise ValueError("The source CDB element block is incomplete.")
