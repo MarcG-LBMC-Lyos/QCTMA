@@ -1,6 +1,7 @@
 import pydicom as dcm
 import numpy as np
 from rw_cdb import read_cdbfile, write_cdb_mat
+from mesh_io import MeshData, get_mesh_adapter
 import time
 from multiprocessing import Process, Manager, cpu_count
 import os
@@ -120,14 +121,14 @@ class qctma(object):
         if not self.mesh_path:
             warnings.warn("WARNING: Mesh path is empty!")
             return
-        if self.mesh_path.lower().endswith(".cdb"):
-            # Ansys mesh case
-            elems, materials, nodes, x, y, z = read_cdbfile(self.mesh_path)
-            self.elems = elems[:, 0]
-            self.connection_array = elems[:, 1:]
-            self.nodes = nodes
-            self.x, self.y, self.z = x, y, z
-            self._connection_indices(self.connection_array, self.nodes, self.x, self.y, self.z)
+        mesh = get_mesh_adapter(self.mesh_path).read(self.mesh_path)
+        self._connection_indices(mesh.connection_array, mesh.nodes, mesh.x, mesh.y, mesh.z)
+        if len(mesh.elems) != len(mesh.connection_array):
+            raise ValueError("Element IDs and connectivity must have the same length.")
+        self.elems = mesh.elems
+        self.connection_array = mesh.connection_array
+        self.nodes = mesh.nodes
+        self.x, self.y, self.z = mesh.x, mesh.y, mesh.z
 
     def load_dicom(self):
         """
@@ -521,17 +522,19 @@ class qctma(object):
         characteristics located in the same directory as the final mesh.
         """
         if save_mesh_path == "":
-            save_mesh_path = os.path.splitext(self.mesh_path)[0] + "_QCTMA.cdb"
-        if save_mesh_path.lower().endswith(".cdb"):
-            plastic_pool = None
-            if self.E2plastic_params is not None:
-                plastic_pool = []
-                for E in self.e_pool:
-                    plastic_pool.append(self.E2plastic_params(E))
-            write_cdb_mat(self.mesh_path, save_mesh_path, self.matid, self.e_pool, self.density_pool,
-                          plastic_pool=plastic_pool)
-        else:
-            warnings.warn("WARNING: Extension of the desired save path of the mesh not recognized. Unable to save the Mesh.")
+            root, extension = os.path.splitext(self.mesh_path)
+            if extension.lower() == ".cdb":
+                extension = ".cdb"
+            save_mesh_path = root + "_QCTMA" + extension
+        adapter = get_mesh_adapter(save_mesh_path)
+        plastic_pool = None
+        if self.E2plastic_params is not None:
+            plastic_pool = []
+            for E in self.e_pool:
+                plastic_pool.append(self.E2plastic_params(E))
+        mesh = MeshData(self.elems, self.connection_array, self.nodes, self.x, self.y, self.z)
+        adapter.write(self.mesh_path, save_mesh_path, mesh, self.matid, self.e_pool, self.density_pool,
+                      plastic_pool=plastic_pool)
 
         if report:
             doc_name = "%s_qctma_report.pdf" % os.path.basename(os.path.splitext(save_mesh_path)[0])
@@ -594,4 +597,3 @@ class qctma(object):
             doc.build(content)
             os.remove(temp_img_path1)
             os.remove(temp_img_path2)
-
