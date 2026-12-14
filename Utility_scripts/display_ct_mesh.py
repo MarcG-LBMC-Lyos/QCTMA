@@ -4,8 +4,8 @@ import numpy as np
 import os
 import rw_cdb
 
-cdb_path = r""  # Path to the cdb mesh file
-dicomDir_path = r""  # Path to the dicom directory
+cdb_path = r"../tmp_dicom_tests/cube_64mm_qctma_random.cdb"  # Path to the cdb mesh file
+dicomDir_path = r"../tmp_dicom_tests/cube_random"  # Path to the dicom directory
 
 def cdb2pvmesh(cdb_path: str) -> pv.UnstructuredGrid:
     """
